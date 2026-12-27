@@ -71,6 +71,10 @@ class GTFS:
         for the dataset to include these language-dependent values..
     attributions : `pandas.DataFrame`, default None
         Dataset attributions.
+    areas : `pandas.DataFrame`, default None
+        Fare areas defined in areas.txt.
+    stop_areas : `pandas.DataFrame`, default None
+        Assignments of stops to fare areas in stop_areas.txt.
 
     Raises
     ------
@@ -99,6 +103,8 @@ class GTFS:
         "translations.txt",
         "feed_info.txt",
         "attributions.txt",
+        "areas.txt",
+        "stop_areas.txt",
     ]
 
     def __init__(
@@ -120,6 +126,8 @@ class GTFS:
         translations=None,
         feed_info=None,
         attributions=None,
+        areas=None,
+        stop_areas=None,
     ):
         """Constructs and validates the datasets for the GTFS object."""
 
@@ -148,6 +156,8 @@ class GTFS:
         self.pathways = pathways
         self.levels = levels
         self.attributions = attributions
+        self.areas = areas
+        self.stop_areas = stop_areas
         self.translations = translations
         self.feed_info = feed_info
 
@@ -594,6 +604,29 @@ class GTFS:
             else:
                 attributions = None
 
+            areas = None
+            if filepaths["areas.txt"] is not None and "areas.txt" not in to_ignore:
+                areas = self._load_clean_feed(
+                    zip_file.open(filepaths["areas.txt"]),
+                    dtype={"area_id": str, "area_name": str},
+                    skipinitialspace=True,
+                    optional=True,
+                    **pandas_kwargs,
+                )
+
+            stop_areas = None
+            if (
+                filepaths["stop_areas.txt"] is not None
+                and "stop_areas.txt" not in to_ignore
+            ):
+                stop_areas = self._load_clean_feed(
+                    zip_file.open(filepaths["stop_areas.txt"]),
+                    dtype={"area_id": str, "stop_id": str},
+                    skipinitialspace=True,
+                    optional=True,
+                    **pandas_kwargs,
+                )
+
         return GTFS(
             agency,
             stops,
@@ -612,6 +645,8 @@ class GTFS:
             translations=translations,
             feed_info=feed_info,
             attributions=attributions,
+            areas=areas,
+            stop_areas=stop_areas,
         )
 
     def summary(self) -> pd.Series:
@@ -1517,6 +1552,10 @@ class GTFS:
                 ~self.stops["stop_id"].isin(self.stop_times["stop_id"])
             ]["stop_id"].tolist()
             self.stops = self.stops[~self.stops["stop_id"].isin(orphaned_stops)]
+            if self.stop_areas is not None:
+                self.stop_areas = self.stop_areas[
+                    ~self.stop_areas["stop_id"].isin(orphaned_stops)
+                ]
 
         # Remove from trips
         self.trips = self.trips[~self.trips["trip_id"].isin(rm_trip_ids)]
@@ -1581,6 +1620,20 @@ class GTFS:
             )
 
         if include_optional is True:
+            if self.areas is not None:
+                self.areas.to_csv(
+                    filepath,
+                    mode="a",
+                    compression={"method": "zip", "archive_name": "areas.txt"},
+                    index=False,
+                )
+            if self.stop_areas is not None:
+                self.stop_areas.to_csv(
+                    filepath,
+                    mode="a",
+                    compression={"method": "zip", "archive_name": "stop_areas.txt"},
+                    index=False,
+                )
             if self.fare_attributes is not None:
                 self.fare_attributes.to_csv(
                     filepath,
