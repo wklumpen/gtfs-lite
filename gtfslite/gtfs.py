@@ -1291,6 +1291,33 @@ class GTFS:
         mx = pd.concat(slices, axis="index")
         return mx.reset_index(drop=True)
 
+    def _estimate_stop_seconds(self, trip_ids, stop_ids, time_field):
+        """Estimate untimed visits using all stops of the affected trips."""
+        rows = self.stop_times[self.stop_times.trip_id.isin(trip_ids)]
+        rows = rows.sort_values(["trip_id", "stop_sequence"]).copy()
+
+        def seconds(field):
+            return pd.to_timedelta(rows[field], errors="coerce").dt.total_seconds()
+
+        arrival = seconds("arrival_time")
+        departure = seconds("departure_time")
+        trip = rows.trip_id
+        position = rows.groupby("trip_id").cumcount()
+        # Use the time spent travelling, excluding dwell at either end.
+        left = departure.fillna(arrival)
+        right = arrival.fillna(departure)
+        start = left.groupby(trip).ffill()
+        end = right.groupby(trip).bfill()
+        first = position.where(left.notna()).groupby(trip).ffill()
+        last = position.where(right.notna()).groupby(trip).bfill()
+        intervals = (last - first).where(last > first)
+        elapsed = (end - start) * (position - first) / intervals
+        estimate = (start + elapsed).where(end >= start)
+
+        missing = rows[time_field].fillna("").str.strip().eq("")
+        rows["_ssm"] = arrival.fillna(departure).fillna(estimate)
+        return rows[missing & rows.stop_id.isin(stop_ids)]
+
     def unique_trip_count_at_stops(
         self,
         stop_ids: list,
@@ -1332,9 +1359,12 @@ class GTFS:
 
         Notes
         -----
-            Not all GTFS datasets include arrival and/or departure times for
-            every stop. In cases where times are only set at time points, and no
-            interpolation is provided, this function will not work.
+            Without a time filter, visits count even if their times are blank.
+            For time filters, a missing time uses the other time at the same
+            stop if available. Otherwise, travel time from the previous timed
+            departure to the next timed arrival is divided equally among stop
+            intervals. These estimates do not account for distance or speed.
+            Unbounded gaps are excluded from time-filtered counts.
         """
 
         # Start by filtering all stop_trips by the given dateslice
@@ -1348,19 +1378,16 @@ class GTFS:
             & (self.stop_times.trip_id.isin(trips.trip_id))
         ].copy()
 
-        #  Now that we have all the trips in the criteria, remove those that don't have time data
-        #  NOTE: This creates a problem since these trips visit certain stops...
-        stop_trips = stop_trips[
-            (~stop_trips[time_field].isna()) & (stop_trips[time_field] != "")
-        ]
-
-        # Create a column of seconds since midnight if we need it for filtering
         if start_time is not None or end_time is not None:
-            stop_trips["_ssm"] = (
-                (stop_trips[time_field].str.split(":").str[0].astype(int) * 3600)
-                + (stop_trips[time_field].str.split(":").str[1].astype(int) * 60)
-                + (stop_trips[time_field].str.split(":").str[2].astype(int))
-            )
+            missing = stop_trips[time_field].fillna("").str.strip().eq("")
+            affected = stop_trips.loc[missing, "trip_id"].unique()
+            stop_trips = stop_trips.loc[~missing].copy()
+            stop_trips["_ssm"] = pd.to_timedelta(
+                stop_trips[time_field]
+            ).dt.total_seconds()
+            if len(affected):
+                estimates = self._estimate_stop_seconds(affected, stop_ids, time_field)
+                stop_trips = pd.concat([stop_trips, estimates], ignore_index=True)
 
         # Filter by stop times as needed
         if start_time is not None:
